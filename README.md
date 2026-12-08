@@ -61,3 +61,7 @@ Allow the documented `imagecache.civitai.com` HTTPS image host and report blocke
 
 ## v0.5.2 — Blob preview host hotfix
 Allow the exact HTTPS hostname `blobs-b2.civitai.com` for preview images, as identified by the user's failed media job. Existing redirect checks, image validation and credential isolation remain unchanged. Retry Prepare on the existing job; no database migration or new dependencies are needed. Live CDN access has not been tested here.
+
+## v0.6.0 — Model library
+
+Upgrade by stopping the server, backing up `data`, and replacing source files. No new dependencies or database migration. Model Library supports animated WebP cards, grid/list views, thumbnail sizing, search/filter/sort, per-file details, hash verification, Windows Explorer, JSON editing with backups, read-only directory scanning, explicit registration of local files, and JSON/CSV export. Registration never moves or modifies model files and refuses known duplicate hashes. Scanning checks common model extensions; it is not a complete Forge type validator. Creator and tags for older imports can be recovered from existing metadata descriptions. WebP regeneration, moved-file relinking, preferred version selection, and full duplicate scanning remain future work. Keep a backup before editing metadata; filesystem/SQLite updates are not power-loss atomic. Windows/browser testing remains necessary.
