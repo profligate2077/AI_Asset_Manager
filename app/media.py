@@ -16,7 +16,7 @@ MAX_FRAMES=50
 def image_allowed(url):
     try:
         p=urlsplit(url)
-        return p.scheme=='https' and p.hostname in ('image.civitai.com','image.civitai.red','imagecache.civitai.com') and not p.username and not p.password and p.port in (None,443)
+        return p.scheme=='https' and p.hostname in ('image.civitai.com','image.civitai.red','imagecache.civitai.com','blobs-b2.civitai.com') and not p.username and not p.password and p.port in (None,443)
     except ValueError:return False
 
 def encode(paths, output, settings):

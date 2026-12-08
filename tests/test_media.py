@@ -72,3 +72,28 @@ def test_documented_cache_and_redirect_security(tmp_path):
         return httpx.Response(302,headers={'Location':'https://unknown.example/path?token=SECRET'})
     with pytest.raises(DownloadError,match='unknown.example'):
         fetch_image(Source(httpx.MockTransport(bad_redirect)),'https://imagecache.civitai.com/test',out)
+
+
+def test_blob_preview_host(tmp_path):
+    from app.media import fetch_image
+    from app.downloads import DownloadError
+    import pytest
+    seen=[]
+    def handler(r):
+        seen.append(r)
+        if r.url.host=='image.civitai.com':
+            return httpx.Response(302,headers={'Location':'https://blobs-b2.civitai.com/preview.png?signature=example'})
+        b=io.BytesIO();Image.new('RGB',(12,12),'blue').save(b,'PNG')
+        return httpx.Response(200,content=b.getvalue())
+    source=Source(httpx.MockTransport(handler))
+    out=tmp_path/'image.bin'
+    fetch_image(source,'https://image.civitai.com/preview.png',out)
+    fetch_image(source,'https://blobs-b2.civitai.com/preview.png',out)
+    assert out.is_file() and len(seen)==3
+    assert all('authorization' not in r.headers for r in seen)
+    for url in ['http://blobs-b2.civitai.com/test','https://blobs-b2.civitai.com.evil.test/test','https://blobs-b2.civitai.com:444/test','https://user:secret@blobs-b2.civitai.com/test']:
+        assert not image_allowed(url)
+    def bad_redirect(r):
+        return httpx.Response(302,headers={'Location':'https://unknown.example/path?token=SECRET'})
+    with pytest.raises(DownloadError,match='unknown.example'):
+        fetch_image(Source(httpx.MockTransport(bad_redirect)),'https://blobs-b2.civitai.com/test',out)

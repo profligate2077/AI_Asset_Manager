@@ -58,3 +58,6 @@ Limits: 50 images, 25 MiB per image, 40 million input pixels per image and 50 mi
 
 ## v0.5.1 — Preview CDN hotfix
 Allow the documented `imagecache.civitai.com` HTTPS image host and report blocked hostnames without signed URLs. Existing verified downloads and database are unchanged. Retry media preparation on the existing job.
+
+## v0.5.2 — Blob preview host hotfix
+Allow the exact HTTPS hostname `blobs-b2.civitai.com` for preview images, as identified by the user's failed media job. Existing redirect checks, image validation and credential isolation remain unchanged. Retry Prepare on the existing job; no database migration or new dependencies are needed. Live CDN access has not been tested here.
