@@ -13,6 +13,7 @@ class Settings(BaseModel):
     webp_quality: int=Field(50,ge=0,le=100)
     frame_duration: int=Field(1000,ge=1,le=60000)
     webp_loop: int=Field(0,ge=0,le=65535)
+    base_model_mappings: dict[str,str]=Field(default_factory=lambda:{"SD 1.5":"sd1","SDXL 1.0":"xl","Pony":"xl","Illustrious":"xl","Illustrious XL":"xl","SD 2.1":"sd2"})
     mappings: dict[str,str]=Field(default_factory=lambda:dict(MAPPINGS))
     @field_validator('forge_path','model_root')
     @classmethod

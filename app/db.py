@@ -31,9 +31,15 @@ def migrate(path):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
     with connect(path) as con:
         version=con.execute('PRAGMA user_version').fetchone()[0]
-        if version>1: raise RuntimeError('Database is newer than this application')
+        if version>2: raise RuntimeError('Database is newer than this application')
         if version==0:
             if con.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]:
                 backup=path.parent.parent/'backups'; backup.mkdir(exist_ok=True)
                 with sqlite3.connect(backup/f'pre-migration-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}.db') as dest: con.backup(dest)
             con.executescript('BEGIN IMMEDIATE;\n'+SCHEMA+'\nPRAGMA user_version=1;\nCOMMIT;')
+
+        if version<2:
+            if version==1:
+                backup=path.parent.parent/'backups'; backup.mkdir(exist_ok=True)
+                with sqlite3.connect(backup/f'pre-v2-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}.db') as dest: con.backup(dest)
+            con.executescript("BEGIN IMMEDIATE; CREATE TABLE review_workspace(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '[]', approved INTEGER NOT NULL DEFAULT 0); INSERT INTO review_workspace(id) VALUES (1); PRAGMA user_version=2; COMMIT;")

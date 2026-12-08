@@ -17,7 +17,7 @@ def test_api(tmp_path):
 def test_database(tmp_path):
     cfg=Config(tmp_path); migrate(cfg.db); migrate(cfg.db)
     with connect(cfg.db) as c:
-        assert c.execute('PRAGMA user_version').fetchone()[0]==1
+        assert c.execute('PRAGMA user_version').fetchone()[0]==2
         assert c.execute('PRAGMA foreign_keys').fetchone()[0]==1
         assert c.execute('SELECT count(*) FROM categories').fetchone()[0]==5
     assert not (tmp_path/'photos.db').exists()

@@ -21,7 +21,7 @@ def create_app(data_dir=None):
     @asynccontextmanager
     async def lifespan(app):
         migrate(cfg.db); yield
-    app=FastAPI(title='AI Asset Manager',version='0.2.0',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.3.0',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -80,5 +80,7 @@ def create_app(data_dir=None):
             elif vault.get_password('AI Asset Manager','civitai.com'): vault.delete_password('AI Asset Manager','civitai.com')
         except Exception: raise HTTPException(500,'Credential Manager operation failed.') from None
         return {'configured':bool(get_token())}
+    from .review import install_routes
+    install_routes(app,cfg)
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app
