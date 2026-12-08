@@ -16,12 +16,16 @@ class ImportInput(BaseModel):
 class CredentialInput(BaseModel):
     token: str = Field(max_length=4096)
 
-def create_app(data_dir=None):
+def create_app(data_dir=None, download_source=None):
     cfg=Config(data_dir or os.getenv('CAM_DATA_DIR') or Path(__file__).resolve().parents[1]/'data')
+    from .downloads import Engine, install_routes as download_routes
+    engine=Engine(cfg,download_source)
     @asynccontextmanager
     async def lifespan(app):
-        migrate(cfg.db); yield
-    app=FastAPI(title='AI Asset Manager',version='0.3.0',lifespan=lifespan)
+        migrate(cfg.db); engine.start()
+        try: yield
+        finally: engine.close()
+    app=FastAPI(title='AI Asset Manager',version='0.4.0',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -56,7 +60,7 @@ def create_app(data_dir=None):
         with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT m.*,c.name AS category FROM models m LEFT JOIN categories c ON m.category_id=c.id WHERE m.name LIKE ? ORDER BY m.name LIMIT 200',('%'+q+'%',))]
     @app.get('/api/jobs')
     def jobs():
-        with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT * FROM download_jobs ORDER BY id DESC LIMIT 200')]
+        with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT j.*,d.filename,d.bytes_done,d.total_bytes,d.speed,d.sha256,d.staged_path FROM download_jobs j LEFT JOIN staged_downloads d ON d.job_id=j.id ORDER BY j.id DESC LIMIT 200')]
     @app.post('/api/import/validate')
     def validate_import(body:ImportInput):
         try: return validate_batch(body.text)
@@ -82,5 +86,6 @@ def create_app(data_dir=None):
         return {'configured':bool(get_token())}
     from .review import install_routes
     install_routes(app,cfg)
+    download_routes(app,cfg,engine)
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app

@@ -31,7 +31,7 @@ def migrate(path):
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
     with connect(path) as con:
         version=con.execute('PRAGMA user_version').fetchone()[0]
-        if version>2: raise RuntimeError('Database is newer than this application')
+        if version>3: raise RuntimeError('Database is newer than this application')
         if version==0:
             if con.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]:
                 backup=path.parent.parent/'backups'; backup.mkdir(exist_ok=True)
@@ -43,3 +43,12 @@ def migrate(path):
                 backup=path.parent.parent/'backups'; backup.mkdir(exist_ok=True)
                 with sqlite3.connect(backup/f'pre-v2-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}.db') as dest: con.backup(dest)
             con.executescript("BEGIN IMMEDIATE; CREATE TABLE review_workspace(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL DEFAULT '[]', approved INTEGER NOT NULL DEFAULT 0); INSERT INTO review_workspace(id) VALUES (1); PRAGMA user_version=2; COMMIT;")
+
+        if version<3:
+            if version==2:
+                backup=path.parent.parent/'backups'; backup.mkdir(exist_ok=True)
+                with sqlite3.connect(backup/f'pre-v3-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}.db') as dest: con.backup(dest)
+            con.executescript("""BEGIN IMMEDIATE;
+            CREATE TABLE staged_downloads(job_id INTEGER PRIMARY KEY REFERENCES download_jobs(id), revision INTEGER NOT NULL, source_model_id TEXT NOT NULL, source_version_id TEXT NOT NULL, source_file_id TEXT NOT NULL, filename TEXT NOT NULL, snapshot TEXT NOT NULL, bytes_done INTEGER DEFAULT 0, total_bytes INTEGER, speed REAL DEFAULT 0, sha256 TEXT, staged_path TEXT, UNIQUE(revision,source_model_id,source_version_id,source_file_id));
+            CREATE INDEX idx_staged_hash ON staged_downloads(sha256);
+            PRAGMA user_version=3; COMMIT;""")
