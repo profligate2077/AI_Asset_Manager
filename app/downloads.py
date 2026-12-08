@@ -25,14 +25,14 @@ def digest(path):
 def allowed(url):
     try:
         p=urlsplit(url); host=p.hostname or ''
-        return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and (host in ('civitai.com','b2.civitai.com') or bool(re.fullmatch(r'civitai-delivery-worker-prod\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com',host)))
+        return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and (host in ('civitai.com','civitai.red','b2.civitai.com') or bool(re.fullmatch(r'civitai-delivery-worker-prod\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com',host)))
     except ValueError:return False
 
 class Source:
     def __init__(self, transport=None):self.transport=transport
     def client(self):return httpx.Client(timeout=httpx.Timeout(20,connect=10),follow_redirects=False,transport=self.transport,trust_env=False)
     def headers(self,url):
-        token=get_token() if urlsplit(url).hostname=='civitai.com' else None
+        token=get_token() if urlsplit(url).hostname in ('civitai.com','civitai.red') else None
         return {'Accept-Encoding':'identity', **({'Authorization':'Bearer '+token} if token else {})}
     def check(self,r):
         if r.status_code==429 or r.status_code>=500:
@@ -44,7 +44,10 @@ class Source:
     def resolve(self,job):
         mid,vid,fid=(job[k] for k in ('source_model_id','source_version_id','source_file_id'))
         if not all(re.fullmatch(r'[1-9][0-9]{0,18}',x) for x in (mid,vid,fid)):raise DownloadError('Invalid source identifiers.')
-        url='https://civitai.com/api/v1/models/'+mid
+        snap=json.loads(job['snapshot'])
+        ref=parse_ref(snap.get('source_url') or mid)
+        if ref.model_id!=mid:raise DownloadError('Source model mismatch.')
+        url='https://'+ref.host+'/api/v1/models/'+mid
         with self.client() as c:
             r=c.get(url,headers=self.headers(url));self.check(r)
             try:
@@ -55,7 +58,7 @@ class Source:
                 h=f['hashes']['SHA256'].lower(); url=f['downloadUrl']; p=urlsplit(url)
                 if not re.fullmatch(r'[a-f0-9]{64}',h):raise ValueError()
                 if f['name']!=job['filename'] or (expected.get('sha256') or '').lower()!=h:raise DownloadError('Source file changed or approved hash missing. Refresh and approve again.')
-                if not allowed(url) or p.hostname!='civitai.com' or p.path!='/api/download/models/'+vid or set(parse_qs(p.query)) & {'token','apiKey','apikey'}:raise ValueError()
+                if not allowed(url) or p.hostname not in ('civitai.com','civitai.red') or p.path!='/api/download/models/'+vid or set(parse_qs(p.query)) & {'token','apiKey','apikey'}:raise ValueError()
                 # Ambiguous source links cannot safely select a particular file.
                 if sum(x.get('downloadUrl')==url for x in v['files'])!=1:raise DownloadError('Provider file download link is ambiguous.')
                 return url,h
@@ -80,6 +83,9 @@ class Engine:
     def start(self):
         with connect(self.cfg.db) as c:
             c.execute("UPDATE download_jobs SET status='paused',current_stage='interrupted' WHERE id IN (SELECT job_id FROM staged_downloads) AND status='running'")
+        with connect(self.cfg.db) as c:
+            c.execute("UPDATE download_jobs SET status='media_failed',current_stage='interrupted',error_message='Media processing interrupted; prepare again.' WHERE status='media_running'")
+            c.execute("UPDATE download_jobs SET status='install_failed',current_stage='interrupted',error_message='Installation interrupted. Inspect destination for partial files before retrying.' WHERE status='install_running'")
         self.thread=threading.Thread(target=self.loop,daemon=True);self.thread.start()
     def close(self):
         self.stop.set();self.thread.join();self.pool.shutdown(wait=True)
@@ -90,20 +96,32 @@ class Engine:
                 slots=self.cfg.load().concurrency-len(self.active)
                 if slots<=0:continue
                 with connect(self.cfg.db) as c:
-                    rows=c.execute("SELECT d.job_id FROM staged_downloads d JOIN download_jobs j ON j.id=d.job_id WHERE j.status='queued' ORDER BY j.id").fetchall()
+                    rows=c.execute("SELECT d.job_id,j.status FROM staged_downloads d JOIN download_jobs j ON j.id=d.job_id WHERE j.status IN ('queued','media_queued','install_queued') ORDER BY j.id").fetchall()
                 for row in [r for r in rows if r[0] not in self.active][:slots]:
                     jid=row[0]
                     with connect(self.cfg.db) as c:
-                        claimed=c.execute("UPDATE download_jobs SET status='running',current_stage='fetching_metadata' WHERE id=? AND status='queued'",(jid,)).rowcount
-                    if claimed:self.active[jid]=self.pool.submit(self.run,jid)
+                        kind=row[1]; target={'queued':'running','media_queued':'media_running','install_queued':'install_running'}[kind]
+                        claimed=c.execute('UPDATE download_jobs SET status=?,current_stage=? WHERE id=? AND status=?',(target,target,jid,kind)).rowcount
+                    if claimed:self.active[jid]=self.pool.submit(self.run if kind=='queued' else self.run_media,jid, *([] if kind=='queued' else [kind]))
             except Exception:
                 # Keep scheduler alive on temporary SQLite/config failures.
                 self.stop.wait(2)
+    def run_media(self,jid,kind):
+        from .media import prepare,install
+        try:
+            if kind=='install_queued':install(self,jid);return
+            prepare(self,jid);status='media_ready';message='Sidecars generated and validated.'
+        except Exception as e:
+            status='install_failed' if kind=='install_queued' else 'media_failed'
+            message=str(e) if isinstance(e,DownloadError) else 'Processing interrupted or failed. Check staged files, disk space and source access.'
+        with connect(self.cfg.db) as c:
+            c.execute('UPDATE download_jobs SET status=?,current_stage=?,error_message=? WHERE id=?',(status,status,message if status.endswith('failed') else None,jid))
+            c.execute('INSERT INTO download_history(job_id,event_type,message) VALUES (?,?,?)',(jid,status,message))
     def guard(self,jid):
         with connect(self.cfg.db) as c:s=c.execute('SELECT status FROM download_jobs WHERE id=?',(jid,)).fetchone()[0]
-        if self.stop.is_set() or s!='running':raise Interrupted()
+        if self.stop.is_set() or s not in ('running','media_running','install_running'):raise Interrupted()
     def stage(self,jid,stage):
-        with connect(self.cfg.db) as c:c.execute("UPDATE download_jobs SET current_stage=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'",(stage,jid))
+        with connect(self.cfg.db) as c:c.execute("UPDATE download_jobs SET current_stage=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('running','media_running','install_running')",(stage,jid))
     def finish(self,jid,status,message,sha=None,path=None):
         with connect(self.cfg.db) as c:
             changed=c.execute("UPDATE download_jobs SET status=?,current_stage=?,error_message=?,progress=CASE WHEN ? IN ('staged','skipped_duplicate') THEN 100 ELSE progress END,updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'",(status,status,message if status=='failed' else None,status,jid)).rowcount
@@ -186,7 +204,7 @@ def install_routes(app,cfg,engine):
                 for m in json.loads(w['payload']):
                     if not m.get('selected'):continue
                     ref=parse_ref(m['source_url'])
-                    if ref.host!='civitai.com' or ref.model_id!=m['id']:raise ValueError()
+                    if ref.model_id!=m['id']:raise ValueError()
                     for vid,files in m['selected'].items():
                         v=next(v for v in m['versions'] if v['id']==vid)
                         for fid in files:

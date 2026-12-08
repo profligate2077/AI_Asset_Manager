@@ -25,7 +25,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.4.0',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.5.0',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -60,7 +60,7 @@ def create_app(data_dir=None, download_source=None):
         with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT m.*,c.name AS category FROM models m LEFT JOIN categories c ON m.category_id=c.id WHERE m.name LIKE ? ORDER BY m.name LIMIT 200',('%'+q+'%',))]
     @app.get('/api/jobs')
     def jobs():
-        with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT j.*,d.filename,d.bytes_done,d.total_bytes,d.speed,d.sha256,d.staged_path FROM download_jobs j LEFT JOIN staged_downloads d ON d.job_id=j.id ORDER BY j.id DESC LIMIT 200')]
+        with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT j.*,d.filename,d.bytes_done,d.total_bytes,d.speed,d.sha256,d.staged_path,json_extract(d.snapshot,"$.document.path") AS destination FROM download_jobs j LEFT JOIN staged_downloads d ON d.job_id=j.id ORDER BY j.id DESC LIMIT 200')]
     @app.post('/api/import/validate')
     def validate_import(body:ImportInput):
         try: return validate_batch(body.text)
@@ -71,7 +71,12 @@ def create_app(data_dir=None, download_source=None):
         try:
             ref=parse_ref(body.text)
             return CivitaiProvider(get_token()).fetch(ref)
-        except ValueError as e: raise HTTPException(400,str(e) if str(e) in ('Civitai.red authorized API is not verified; retrieval disabled.','Rate limited. Retry later.','Access denied. Check your API credential and permissions.','Provider network request failed.','Unexpected provider response.') or str(e).startswith('Provider returned HTTP ') else 'Invalid URL or unexpected provider response.')
+        except ValueError as e: raise HTTPException(400,str(e) if str(e) in ('Unsupported provider host.','Rate limited. Retry later.','Access denied. Check your API credential and permissions.','Provider network request failed.','Unexpected provider response.') or str(e).startswith('Provider returned HTTP ') else 'Invalid URL or unexpected provider response.')
+    @app.post('/api/credentials/test')
+    def test_credential(body:ImportInput):
+        if not get_token(): raise HTTPException(400,'No API credential configured.')
+        result=retrieve_import(body)
+        return {'name':result['name'],'source_url':result['source_url'],'versions':len(result['versions'])}
     @app.get('/api/credentials')
     def credential_status(): return {'configured':bool(get_token()),'windows_vault':os.name=='nt'}
     @app.put('/api/credentials')
@@ -87,5 +92,7 @@ def create_app(data_dir=None, download_source=None):
     from .review import install_routes
     install_routes(app,cfg)
     download_routes(app,cfg,engine)
+    from .media import routes as media_routes
+    media_routes(app,cfg,engine)
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app

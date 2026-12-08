@@ -57,5 +57,17 @@ def test_recovery_resume(tmp_path):
         wait_job(c,jid,'staged');assert any(r.headers.get('Range')=='bytes=100-' for r in seen)
 def test_redirect_allowlist():
     assert allowed('https://b2.civitai.com/file')
-    for u in ['http://civitai.com','https://civitai.com.evil.test','https://127.0.0.1','https://user@civitai.com','https://civitai.red']:
+    for u in ['http://civitai.com','https://civitai.com.evil.test','https://127.0.0.1','https://user@civitai.com','https://civitai.red.evil.test']:
         assert not allowed(u)
+
+
+def test_red_download(tmp_path,monkeypatch):
+    monkeypatch.setenv('CAM_CIVITAI_TOKEN','test-token');seen=[]
+    with TestClient(create_app(tmp_path,Source(transport(seen=seen)))) as c:
+        m=model();m['source_url']='https://civitai.red/models/123';m['versions'][0]['files'][0]['sha256']=HASH
+        w=c.get('/api/review').json();w['models']=[m];w=c.post('/api/review/generate',json=w).json();w=c.post('/api/review/approve',json=w).json()
+        r=c.post('/api/jobs/enqueue',json={'revision':w['revision']});assert r.status_code==200,r.text
+        wait_job(c,r.json()['job_ids'][0],'staged')
+        assert seen[0].url.host=='civitai.red' and seen[0].headers['Authorization']=='Bearer test-token'
+        assert any(r.url.host=='civitai.com' for r in seen)
+        assert all('Authorization' not in r.headers for r in seen if r.url.host=='b2.civitai.com')

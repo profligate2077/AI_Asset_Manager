@@ -1,4 +1,4 @@
-"""Independent provider boundary. Only the documented .com API is enabled."""
+"""Independent provider boundary. Supports the verified model metadata endpoints on both Civitai domains."""
 import re, os
 from urllib.parse import urlsplit, parse_qs
 from dataclasses import dataclass
@@ -64,11 +64,11 @@ def normalize(raw,ref):
 class CivitaiProvider:
     def __init__(self,token=None,transport=None): self.token=token; self.transport=transport
     def fetch(self,ref):
-        if ref.host!='civitai.com': raise ValueError('Civitai.red authorized API is not verified; retrieval disabled.')
+        if ref.host not in ('civitai.com','civitai.red'): raise ValueError('Unsupported provider host.')
         headers={'Authorization':'Bearer '+self.token} if self.token else {}
         try:
-            with httpx.Client(timeout=15,follow_redirects=False,transport=self.transport,headers=headers) as c:
-                r=c.get('https://civitai.com/api/v1/models/'+ref.model_id)
+            with httpx.Client(timeout=15,follow_redirects=False,transport=self.transport,headers=headers,trust_env=False) as c:
+                r=c.get('https://'+ref.host+'/api/v1/models/'+ref.model_id)
                 if r.status_code==429: raise ValueError('Rate limited. Retry later.')
                 if r.status_code in (401,403): raise ValueError('Access denied. Check your API credential and permissions.')
                 if r.status_code!=200: raise ValueError(f'Provider returned HTTP {r.status_code}.')
