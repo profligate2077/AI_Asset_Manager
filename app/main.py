@@ -3,16 +3,28 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from .config import Config,Settings
 from .db import connect,migrate
+from .provider import validate_batch,parse_ref,CivitaiProvider,get_token
+from pydantic import BaseModel, Field
+
+class ImportInput(BaseModel):
+    text: str = Field(max_length=100000)
+
+class CredentialInput(BaseModel):
+    token: str = Field(max_length=4096)
 
 def create_app(data_dir=None):
     cfg=Config(data_dir or os.getenv('CAM_DATA_DIR') or Path(__file__).resolve().parents[1]/'data')
     @asynccontextmanager
     async def lifespan(app):
         migrate(cfg.db); yield
-    app=FastAPI(title='AI Asset Manager',version='0.1.0',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.2.0',lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation(request, exc):
+        return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
     static=Path(__file__).parent/'static'
     @app.middleware('http')
     async def local_only(request:Request,call_next):
@@ -45,5 +57,28 @@ def create_app(data_dir=None):
     @app.get('/api/jobs')
     def jobs():
         with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT * FROM download_jobs ORDER BY id DESC LIMIT 200')]
+    @app.post('/api/import/validate')
+    def validate_import(body:ImportInput):
+        try: return validate_batch(body.text)
+        except ValueError as e: raise HTTPException(400,str(e))
+    @app.post('/api/import/retrieve')
+    def retrieve_import(body:ImportInput):
+        # One request at a time from the UI; never follow redirects or switch domains.
+        try:
+            ref=parse_ref(body.text)
+            return CivitaiProvider(get_token()).fetch(ref)
+        except ValueError as e: raise HTTPException(400,str(e) if str(e) in ('Civitai.red authorized API is not verified; retrieval disabled.','Rate limited. Retry later.','Access denied. Check your API credential and permissions.','Provider network request failed.','Unexpected provider response.') or str(e).startswith('Provider returned HTTP ') else 'Invalid URL or unexpected provider response.')
+    @app.get('/api/credentials')
+    def credential_status(): return {'configured':bool(get_token()),'windows_vault':os.name=='nt'}
+    @app.put('/api/credentials')
+    def save_credential(body:CredentialInput):
+        if os.name!='nt': raise HTTPException(400,'Windows Credential Manager is unavailable. Use CAM_CIVITAI_TOKEN for local testing.')
+        try:
+            from keyring.backends.Windows import WinVaultKeyring
+            vault=WinVaultKeyring()
+            if body.token.strip(): vault.set_password('AI Asset Manager','civitai.com',body.token.strip())
+            elif vault.get_password('AI Asset Manager','civitai.com'): vault.delete_password('AI Asset Manager','civitai.com')
+        except Exception: raise HTTPException(500,'Credential Manager operation failed.') from None
+        return {'configured':bool(get_token())}
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app

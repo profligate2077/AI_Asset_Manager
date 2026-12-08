@@ -16,3 +16,11 @@ Install requirements-dev.txt and run `python -m pytest -q` in the project direct
 
 ## Next phase
 Verify authorized Civitai.red interface and implement the provider adapter. Confirm exact Forge Classic Neo revision and test nested directories and JSON/WebP sidecars before enabling installation. Implement credential storage with Windows Credential Manager, not JSON settings.
+
+## v0.2.0 — source integration
+
+Upgrade by stopping the old server, backing up your `data` directory, and extracting over the previous source directory (or copying your existing `data` into the new directory). Run `.venv\Scripts\python.exe -m pip install -r requirements.txt` if the existing virtual environment was created for v0.1.0, then launch `start.bat`.
+
+Import Models accepts HTTPS Civitai model URLs or numeric .com IDs, including optional `modelVersionId`, and text files (100 entries maximum). Validate then retrieve metadata. Only the documented https://civitai.com/api/v1/models/{id} endpoint is enabled. .red is recognized but blocked until its authorized interface is confirmed; no cross-domain fallback. Unknown query parameters are rejected to avoid retaining credentials. Requests are sequential; rate-limit errors stop the batch. Import Review allows explicit multi-version and file selection, preselecting source primary files. Metadata and selections are held in browser memory only, not installed or registered. Preview counts and dimensions are normalized, but image URLs, gallery display, and complete preview retrieval are deferred. No file download is enabled.
+
+Optional .com credentials can be saved in Windows Credential Manager via Settings; CAM_CIVITAI_TOKEN overrides the stored credential for local testing. No plaintext settings storage. API integration is tested with mocked HTTP responses, not a live account. Windows vault and Forge behavior require local testing. Source docs: https://github.com/civitai/civitai-developer-docs/blob/main/site/index.md and https://github.com/orgs/civitai/discussions/2198.
