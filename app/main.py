@@ -25,7 +25,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.5.0',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.5.1',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)

@@ -16,7 +16,7 @@ MAX_FRAMES=50
 def image_allowed(url):
     try:
         p=urlsplit(url)
-        return p.scheme=='https' and p.hostname in ('image.civitai.com','image.civitai.red') and not p.username and not p.password and p.port in (None,443)
+        return p.scheme=='https' and p.hostname in ('image.civitai.com','image.civitai.red','imagecache.civitai.com') and not p.username and not p.password and p.port in (None,443)
     except ValueError:return False
 
 def encode(paths, output, settings):
@@ -64,7 +64,15 @@ def previews(source,j):
 def fetch_image(source,url,path):
     with source.client() as c:
         for _ in range(5):
-            if not image_allowed(url):raise DownloadError('Unrecognized preview host; request blocked.')
+            if not image_allowed(url):
+                try:
+                    host=urlsplit(url).hostname or ''
+                except ValueError:
+                    host=''
+                # Report only a DNS-like hostname, never URL paths, query strings or credentials.
+                import re
+                host=host if re.fullmatch(r'[a-zA-Z0-9.-]{1,253}',host) else 'invalid or missing hostname'
+                raise DownloadError(f'Unrecognized or unsafe preview host: {host}; request blocked.')
             with c.stream('GET',url,headers={'Accept':'image/*'}) as r:
                 if r.is_redirect:url=urljoin(url,r.headers.get('Location',''));continue
                 source.check(r)
