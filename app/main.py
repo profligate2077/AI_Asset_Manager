@@ -33,7 +33,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.6.3',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.7.0',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -122,5 +122,7 @@ def create_app(data_dir=None, download_source=None):
     media_routes(app,cfg,engine)
     from .library import routes as library_routes
     library_routes(app,cfg,engine)
+    from .maintenance import routes as maintenance_routes
+    maintenance_routes(app,cfg,engine)
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app

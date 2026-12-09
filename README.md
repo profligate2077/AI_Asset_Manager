@@ -78,3 +78,18 @@ Public collection metadata lookup on the URL's own host is available, but the do
 ## v0.6.3 — Rendered collection HTML import
 
 Enter the collection URL, then choose a saved rendered HTML or text file from your browser. Select discovered links, click Use selected links, then Add links to import batch. Validate and retrieve as usual. Collection metadata lookup uses the existing API key if configured. The parser reads anchors only, does not execute scripts or save HTML, strips slugs and rejects unsupported query parameters. Review discovered links: snapshots may be incomplete or include unrelated model links. For more than 100 entries, select smaller groups and finish each batch before starting another. No browser cookies, automatic authenticated browsing, pagination, provenance or installed-version filtering are implemented. No schema or dependency changes.
+
+## v0.7.0 — Phase 7: backup, recovery and batch workflow
+
+- Settings → Create catalog backup uses SQLite's online backup API and validates schema, integrity and foreign keys. The resulting `data/backups/catalog-*.db` includes the catalog, review workspace and queue history, not model weights, sidecars, temporary downloads, trash, settings or credentials. Copy the backup off the drive for disaster recovery.
+- To restore, stop **every** Asset Manager instance (and do not start it again until restoration finishes). In PowerShell from the application directory, run:
+
+  ```powershell
+  .\.venv\Scripts\python.exe restore_catalog.py "data\backups\catalog-REPLACE-WITH-ACTUAL-NAME.db" --offline-confirmed
+  ```
+
+  The tool validates the backup and makes a pre-restore catalog backup. It refuses databases with unexpected schema versions or existing SQLite journal files. The offline flag is an explicit user assertion, not a process detector. After restoration, inspect library paths and queue records before retrying jobs; filesystem contents are not rolled back with the catalog. For a full workspace backup, stop the app and copy `data` and the Forge model tree separately; credentials are held separately in Windows Credential Manager. Never replace photos.db.
+- Download Queue → Prepare all staged queues only successfully verified staged downloads. Install all ready requires explicit confirmation of compatibility and queues only media-ready jobs. Both respect existing concurrency and collision checks. Failed jobs are excluded and can be retried individually.
+- Restart recovery: interrupted downloads become paused and may resume; media jobs become media_failed and retain verified source data; installation jobs become install_failed. Inspect the approved destination and move any confirmed partial files to a safe recovery folder before retrying; never remove existing unrelated assets. No automatic partial-file deletion is performed. The installed model and sidecars must have matching basenames.
+- Windows/Forge compatibility: user confirmed nested LoRA discovery, JSON display, animated WebP and successful generation in their Forge Classic Neo build. Other model types and Windows backup/restore need local validation. Automated tests simulate network responses and use temporary filesystem roots.
+- Collection import remains unchanged from v0.6.3. Automatic collection retrieval, preview selection/reordering, preferred versions, preview regeneration, trash restore UI, moved-file recovery and unattended pipeline execution remain deferred.
