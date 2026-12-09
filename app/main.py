@@ -13,6 +13,10 @@ from pydantic import BaseModel, Field
 class ImportInput(BaseModel):
     text: str = Field(max_length=100000)
 
+class CollectionLinksInput(BaseModel):
+    collection_url: str = Field(max_length=2048)
+    text: str = Field(max_length=100000)
+
 class CredentialInput(BaseModel):
     token: str = Field(max_length=4096)
 
@@ -25,7 +29,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.6.1',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.6.2',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -64,6 +68,16 @@ def create_app(data_dir=None, download_source=None):
         for row in rows:
             if row['status'] in ('running','media_running','install_running'):row['stage_progress']=engine.progress_info(row['id'])
         return rows
+    @app.post('/api/import/collection')
+    def get_collection(body:ImportInput):
+        from .collections import collection_info
+        try: return collection_info(body.text)
+        except ValueError as e: raise HTTPException(400,str(e))
+    @app.post('/api/import/collection-links')
+    def get_collection_links(body:CollectionLinksInput):
+        from .collections import member_links
+        try: return member_links(body.collection_url,body.text)
+        except ValueError as e: raise HTTPException(400,str(e))
     @app.post('/api/import/validate')
     def validate_import(body:ImportInput):
         try: return validate_batch(body.text)
