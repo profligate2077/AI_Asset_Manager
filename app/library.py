@@ -1,5 +1,5 @@
 """Local catalog operations. All filesystem access is constrained to the configured root."""
-import csv, io, json, os, tempfile
+import csv, io, json, os, tempfile, shutil, uuid
 from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, Response
@@ -48,7 +48,56 @@ class Edit(BaseModel):
     metadata:Sidecar
 
 
-def routes(app,cfg):
+class DeleteConsent(BaseModel):
+    confirmed:bool=False
+
+
+def routes(app,cfg,engine):
+    @app.post('/api/catalog/{fid}/delete')
+    def delete(fid:int,body:DeleteConsent):
+        if not body.confirmed:raise HTTPException(400,'Explicit deletion confirmation required.')
+        # Serialize with installation. Recoverable removal, never recursively delete folders.
+        with engine.finalize_lock:
+            p,r=get_file(cfg,fid)
+            if not Path(cfg.load().model_root).is_dir():raise HTTPException(409,'Forge model root unavailable; removal blocked.')
+            if p.suffix.lower() not in EXTENSIONS:raise HTTPException(400,'Unsupported model extension.')
+            paths=[p,p.with_suffix('.json'),p.with_suffix('.webp')]
+            for path in paths:
+                safe_path(cfg,path)
+                if path.is_symlink() or (path.exists() and not path.is_file()):raise HTTPException(409,'Unsafe asset path; removal blocked.')
+            trash=cfg.root/'trash'/f'{fid}-{uuid.uuid4().hex}'
+            if trash.resolve().is_relative_to(Path(cfg.load().model_root).resolve()):raise HTTPException(409,'Recovery folder must be outside Forge model root.')
+            # An unmanaged file with the same stem may also use these sidecars.
+            if p.parent.is_dir() and any(q.suffix.lower() in EXTENSIONS and q.stem.casefold()==p.stem.casefold() and q!=p for q in p.parent.iterdir()):raise HTTPException(409,'Another model shares this basename; removal blocked.')
+            moved=[]
+            try:
+                with connect(cfg.db) as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    others=c.execute("SELECT local_path FROM model_files WHERE id<>? AND download_status='installed'",(fid,)).fetchall()
+                    targets={os.path.normcase(str(x.resolve())) for x in paths}
+                    for other in others:
+                        if not other[0]:continue
+                        q=Path(other[0]);other_paths=[q,q.with_suffix('.json'),q.with_suffix('.webp')]
+                        if targets.intersection(os.path.normcase(str(x.resolve())) for x in other_paths):raise HTTPException(409,'Another catalog file shares these assets; removal blocked.')
+                    trash.mkdir(parents=True,exist_ok=False)
+                    (trash/'assets').mkdir()
+                    (trash/'manifest.json').write_text(json.dumps({'record':r,'original_paths':[str(x) for x in paths]},indent=2),encoding='utf-8')
+                    for path in paths:
+                        if path.exists():
+                            dest=trash/'assets'/path.name
+                            # Same-volume rename is fast; cross-volume move copies before removing source.
+                            shutil.move(str(path),str(dest));moved.append((path,dest))
+                    c.execute('DELETE FROM model_metadata WHERE model_file_id=?',(fid,))
+                    c.execute('DELETE FROM model_files WHERE id=?',(fid,))
+                    c.execute("UPDATE model_versions SET download_status='removed' WHERE id=? AND NOT EXISTS (SELECT 1 FROM model_files WHERE version_id=? AND download_status='installed')",(r['version_id'],r['version_id']))
+                    c.execute("UPDATE models SET library_status='removed' WHERE id=(SELECT model_id FROM model_versions WHERE id=?) AND NOT EXISTS (SELECT 1 FROM model_versions v JOIN model_files f ON f.version_id=v.id WHERE v.model_id=models.id AND f.download_status='installed')",(r['version_id'],))
+            except Exception as e:
+                for original,dest in reversed(moved):
+                    if dest.exists() and not original.exists():shutil.move(str(dest),str(original))
+                if isinstance(e,HTTPException):raise
+                raise HTTPException(409,'Removal failed. Check permissions, open files and the recovery folder.') from None
+            return {'ok':True,'recovery_folder':str(trash)}
+
     @app.get('/api/catalog')
     def catalog(): return records(cfg)
     @app.get('/api/catalog/{fid}/preview')
@@ -111,8 +160,8 @@ def routes(app,cfg):
         with connect(cfg.db) as c:
             c.execute('BEGIN IMMEDIATE')
             if c.execute('SELECT 1 FROM model_files WHERE local_path=? OR sha256=?',(str(p),h)).fetchone(): raise HTTPException(409,'File path or content already registered.')
-            mid=c.execute("INSERT INTO models(source,source_model_id,name,model_type,category_id,library_status) VALUES ('local',?,?,?,(SELECT id FROM categories WHERE name='Uncategorized'),'installed')",(h,p.stem,typ)).lastrowid
-            vid=c.execute("INSERT INTO model_versions(model_id,source_version_id,version_name,download_status) VALUES (?,'local','Local file','installed')",(mid,)).lastrowid
+            mid=c.execute("INSERT INTO models(source,source_model_id,name,model_type,category_id,library_status) VALUES ('local',?,?,?,(SELECT id FROM categories WHERE name='Uncategorized'),'installed') ON CONFLICT(source,source_model_id) DO UPDATE SET library_status='installed'",(h,p.stem,typ));mid=c.execute("SELECT id FROM models WHERE source='local' AND source_model_id=?",(h,)).fetchone()[0]
+            vid=c.execute("INSERT INTO model_versions(model_id,source_version_id,version_name,download_status) VALUES (?,'local','Local file','installed') ON CONFLICT(model_id,source_version_id) DO UPDATE SET download_status='installed'",(mid,));vid=c.execute("SELECT id FROM model_versions WHERE model_id=? AND source_version_id='local'",(mid,)).fetchone()[0]
             fid=c.execute("INSERT INTO model_files(version_id,source_file_id,filename,local_path,file_size,sha256,download_status,installed_at) VALUES (?,'local',?,?,?,?,'installed',CURRENT_TIMESTAMP)",(vid,p.name,str(p),size,h)).lastrowid
             side=safe_path(cfg,p.with_suffix('.json'))
             if side.is_file():

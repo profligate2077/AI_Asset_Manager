@@ -25,7 +25,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.6.0',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.6.1',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -52,7 +52,7 @@ def create_app(data_dir=None, download_source=None):
     @app.get('/api/dashboard')
     def dashboard():
         with connect(cfg.db) as c:
-            result={k:c.execute(q).fetchone()[0] for k,q in {'models':'SELECT count(*) FROM models','versions':"SELECT count(DISTINCT version_id) FROM model_files WHERE download_status='installed'",'files':"SELECT count(*) FROM model_files WHERE download_status='installed'",'storage':"SELECT coalesce(sum(file_size),0) FROM model_files WHERE download_status='installed'",'pending':"SELECT count(*) FROM download_jobs WHERE status='queued'",'failed':"SELECT count(*) FROM download_jobs WHERE status='failed'"}.items()}
+            result={k:c.execute(q).fetchone()[0] for k,q in {'models':"SELECT count(*) FROM models WHERE library_status='installed'",'versions':"SELECT count(DISTINCT version_id) FROM model_files WHERE download_status='installed'",'files':"SELECT count(*) FROM model_files WHERE download_status='installed'",'storage':"SELECT coalesce(sum(file_size),0) FROM model_files WHERE download_status='installed'",'pending':"SELECT count(*) FROM download_jobs WHERE status='queued'",'failed':"SELECT count(*) FROM download_jobs WHERE status='failed'"}.items()}
             result['activity']=[dict(r) for r in c.execute('SELECT * FROM download_history ORDER BY id DESC LIMIT 10')]
             return result
     @app.get('/api/library')
@@ -60,7 +60,10 @@ def create_app(data_dir=None, download_source=None):
         with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT m.*,c.name AS category FROM models m LEFT JOIN categories c ON m.category_id=c.id WHERE m.name LIKE ? ORDER BY m.name LIMIT 200',('%'+q+'%',))]
     @app.get('/api/jobs')
     def jobs():
-        with connect(cfg.db) as c: return [dict(r) for r in c.execute('SELECT j.*,d.filename,d.bytes_done,d.total_bytes,d.speed,d.sha256,d.staged_path,json_extract(d.snapshot,"$.document.path") AS destination FROM download_jobs j LEFT JOIN staged_downloads d ON d.job_id=j.id ORDER BY j.id DESC LIMIT 200')]
+        with connect(cfg.db) as c: rows=[dict(r) for r in c.execute('SELECT j.*,d.filename,d.bytes_done,d.total_bytes,d.speed,d.sha256,d.staged_path,json_extract(d.snapshot,"$.document.path") AS destination FROM download_jobs j LEFT JOIN staged_downloads d ON d.job_id=j.id ORDER BY j.id DESC LIMIT 200')]
+        for row in rows:
+            if row['status'] in ('running','media_running','install_running'):row['stage_progress']=engine.progress_info(row['id'])
+        return rows
     @app.post('/api/import/validate')
     def validate_import(body:ImportInput):
         try: return validate_batch(body.text)
@@ -95,6 +98,6 @@ def create_app(data_dir=None, download_source=None):
     from .media import routes as media_routes
     media_routes(app,cfg,engine)
     from .library import routes as library_routes
-    library_routes(app,cfg)
+    library_routes(app,cfg,engine)
     app.mount('/static',StaticFiles(directory=static),name='static')
     return app

@@ -16,10 +16,13 @@ class Interrupted(Exception): pass
 class Transient(DownloadError):
     def __init__(self, message, delay=2): super().__init__(message); self.delay=delay
 
-def digest(path):
+def digest(path, report=None):
     h=hashlib.sha256()
+    n=0; total=path.stat().st_size; last=0
     with path.open('rb') as f:
-        for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
+        for chunk in iter(lambda:f.read(4*1024*1024),b''):
+            h.update(chunk);n+=len(chunk)
+            if report and (time.monotonic()-last>=.5 or n==total):report(n,total);last=time.monotonic()
     return h.hexdigest()
 
 def allowed(url):
@@ -79,7 +82,7 @@ class Source:
 
 class Engine:
     def __init__(self,cfg,source=None):
-        self.cfg=cfg;self.source=source or Source();self.stop=threading.Event();self.pool=ThreadPoolExecutor(max_workers=16);self.active={};self.thread=None;self.finalize_lock=threading.Lock()
+        self.cfg=cfg;self.source=source or Source();self.stop=threading.Event();self.pool=ThreadPoolExecutor(max_workers=16);self.active={};self.thread=None;self.finalize_lock=threading.Lock();self.stage_info={};self.stage_lock=threading.Lock()
     def start(self):
         with connect(self.cfg.db) as c:
             c.execute("UPDATE download_jobs SET status='paused',current_stage='interrupted' WHERE id IN (SELECT job_id FROM staged_downloads) AND status='running'")
@@ -102,7 +105,9 @@ class Engine:
                     with connect(self.cfg.db) as c:
                         kind=row[1]; target={'queued':'running','media_queued':'media_running','install_queued':'install_running'}[kind]
                         claimed=c.execute('UPDATE download_jobs SET status=?,current_stage=? WHERE id=? AND status=?',(target,target,jid,kind)).rowcount
-                    if claimed:self.active[jid]=self.pool.submit(self.run if kind=='queued' else self.run_media,jid, *([] if kind=='queued' else [kind]))
+                    if claimed:
+                        self.report(jid,target)
+                        self.active[jid]=self.pool.submit(self.run if kind=='queued' else self.run_media,jid, *([] if kind=='queued' else [kind]))
             except Exception:
                 # Keep scheduler alive on temporary SQLite/config failures.
                 self.stop.wait(2)
@@ -121,7 +126,17 @@ class Engine:
         with connect(self.cfg.db) as c:s=c.execute('SELECT status FROM download_jobs WHERE id=?',(jid,)).fetchone()[0]
         if self.stop.is_set() or s not in ('running','media_running','install_running'):raise Interrupted()
     def stage(self,jid,stage):
+        self.report(jid,stage)
         with connect(self.cfg.db) as c:c.execute("UPDATE download_jobs SET current_stage=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('running','media_running','install_running')",(stage,jid))
+    def report(self,jid,stage,done=None,total=None):
+        with self.stage_lock:self.stage_info[jid]={"stage":stage,"done":done,"total":total}
+    def progress_info(self,jid):
+        with self.stage_lock:return self.stage_info.get(jid,{}).copy()
+    def measured(self,jid,stage):
+        self.stage(jid,stage)
+        def report(n,total):
+            self.guard(jid);self.report(jid,stage,n,total)
+        return report
     def finish(self,jid,status,message,sha=None,path=None):
         with connect(self.cfg.db) as c:
             changed=c.execute("UPDATE download_jobs SET status=?,current_stage=?,error_message=?,progress=CASE WHEN ? IN ('staged','skipped_duplicate') THEN 100 ELSE progress END,updated_at=CURRENT_TIMESTAMP,completed_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'",(status,status,message if status=='failed' else None,status,jid)).rowcount
@@ -151,7 +166,7 @@ class Engine:
                     if final.is_file() and digest(final)==h:self.finish(jid,'staged','Recovered verified staged file.',h,final);return
                     self.transfer(jid,url,part,h)
                     self.guard(jid);self.stage(jid,'verifying')
-                    if digest(part)!=h:
+                    if digest(part,self.measured(jid,'verifying'))!=h:
                         part.unlink();raise DownloadError('SHA256 mismatch. Partial data discarded; retry to download again.')
                     with self.finalize_lock:
                         self.guard(jid);duplicate=self.duplicate(jid,h)

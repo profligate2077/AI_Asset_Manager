@@ -1,5 +1,5 @@
 """Phase five: verified staging, bounded image retrieval and explicit installation."""
-import json, os, shutil, warnings
+import json, os, shutil, warnings, hashlib, time
 from pathlib import Path
 from urllib.parse import urlsplit, urljoin
 from PIL import Image, ImageOps
@@ -19,22 +19,26 @@ def image_allowed(url):
         return p.scheme=='https' and p.hostname in ('image.civitai.com','image.civitai.red','imagecache.civitai.com','blobs-b2.civitai.com') and not p.username and not p.password and p.port in (None,443)
     except ValueError:return False
 
-def encode(paths, output, settings):
+def encode(paths, output, settings, report=None):
     frames=[]
     if not paths or len(paths)>MAX_FRAMES:raise DownloadError('Select 1–50 preview images.')
     if len(paths)*settings.webp_width*settings.webp_height>50_000_000:raise DownloadError('Animation exceeds processing pixel budget.')
     with warnings.catch_warnings():
         warnings.simplefilter('error',Image.DecompressionBombWarning)
-        for path in paths:
+        for index,path in enumerate(paths):
             with Image.open(path) as im:
                 if im.width*im.height>40_000_000:raise DownloadError('Preview exceeds pixel limit.')
                 frames.append(ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),(settings.webp_width,settings.webp_height),method=Image.Resampling.LANCZOS))
+            if report:report('resizing_images',index+1,len(paths))
     tmp=output.with_suffix('.tmp')
+    if report:report('encoding_webp')
     frames[0].save(tmp,format='WEBP',save_all=True,append_images=frames[1:],quality=settings.webp_quality,lossless=False,duration=settings.frame_duration,loop=settings.webp_loop)
     with Image.open(tmp) as im:
         if im.format!='WEBP' or im.size!=(settings.webp_width,settings.webp_height):raise DownloadError('WebP validation failed.')
         count=im.n_frames
-        for i in range(count):im.seek(i);im.load()
+        for i in range(count):
+            im.seek(i);im.load()
+            if report:report('validating_webp',i+1,count)
     tmp.replace(output)
     return count
 
@@ -47,9 +51,9 @@ def read_job(cfg,jid):
 def folder(cfg,jid):
     p=cfg.root/'downloads/temporary'/f'media-{jid}';p.mkdir(exist_ok=True);return p
 
-def verified(cfg,j):
+def verified(cfg,j,report=None,check_hash=True):
     p=Path(j['staged_path'] or '').resolve();root=(cfg.root/'downloads/temporary').resolve()
-    if not p.is_relative_to(root) or p.suffix!='.verified' or not p.is_file() or digest(p)!=j['sha256']:raise DownloadError('Verified staged model is missing or changed.')
+    if not p.is_relative_to(root) or p.suffix!='.verified' or not p.is_file() or (check_hash and digest(p,report)!=j['sha256']):raise DownloadError('Verified staged model is missing or changed.')
     return p
 
 def previews(source,j):
@@ -90,7 +94,7 @@ def fetch_image(source,url,path):
     raise DownloadError('Too many preview redirects.')
 
 def prepare(engine,jid):
-    cfg=engine.cfg;j=read_job(cfg,jid);verified(cfg,j);snap=json.loads(j['snapshot']);p=folder(cfg,jid)
+    cfg=engine.cfg;j=read_job(cfg,jid);verified(cfg,j,engine.measured(jid,'verifying_staged'));snap=json.loads(j['snapshot']);p=folder(cfg,jid)
     engine.stage(jid,'downloading_previews');urls=previews(engine.source,j)
     if not urls or len(urls)>MAX_FRAMES:raise DownloadError('Version has no images or exceeds 50-image limit.')
     # Cache only when the exact source gallery matches; do not persist signed URLs.
@@ -100,11 +104,13 @@ def prepare(engine,jid):
         for old in p.glob('image-*'):old.unlink()
         marker.write_text(signature)
     paths=[]
+    engine.report(jid,'downloading_previews',0,len(urls))
     for i,url in enumerate(urls):
         engine.guard(jid);path=p/f'image-{i}.bin'
         if not path.exists():fetch_image(engine.source,url,path)
-        paths.append(path)
-    engine.guard(jid);engine.stage(jid,'processing_previews');s=cfg.load();count=encode(paths,p/'preview.webp',s)
+        paths.append(path);engine.report(jid,'downloading_previews',i+1,len(urls))
+    engine.guard(jid);engine.stage(jid,'processing_previews');s=cfg.load();count=encode(paths,p/'preview.webp',s,lambda stage,done=None,total=None: (engine.guard(jid),engine.report(jid,stage,done,total)))
+    engine.stage(jid,'writing_sidecars')
     doc=Sidecar.model_validate(snap['document']['edited']).model_dump(by_alias=True)
     (p/'metadata.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding='utf-8')
     (p/'manifest.json').write_text(json.dumps({'frames':count,'width':s.webp_width,'height':s.webp_height,'webp_hash':digest(p/'preview.webp'),'json_hash':digest(p/'metadata.json')}))
@@ -120,12 +126,12 @@ def target(cfg,j):
     return p.resolve()
 
 def install(engine,jid):
-    cfg=engine.cfg;j=read_job(cfg,jid);src=verified(cfg,j);snap=json.loads(j['snapshot']);p=folder(cfg,jid);dest=target(cfg,j)
+    cfg=engine.cfg;j=read_job(cfg,jid);src=verified(cfg,j,check_hash=False);snap=json.loads(j['snapshot']);p=folder(cfg,jid);dest=target(cfg,j)
     manifest=json.loads((p/'manifest.json').read_text());meta=p/'metadata.json';webp=p/'preview.webp'
     if digest(meta)!=manifest['json_hash'] or digest(webp)!=manifest['webp_hash']:raise DownloadError('Staged sidecars changed. Prepare again.')
     Sidecar.model_validate_json(meta.read_text(encoding='utf-8'))
     outputs=[(src,dest,j['sha256']),(meta,dest.with_suffix('.json'),manifest['json_hash']),(webp,dest.with_suffix('.webp'),manifest['webp_hash'])]
-    created=[];engine.stage(jid,'installing')
+    created=[];engine.stage(jid,'waiting_to_install')
     with engine.finalize_lock:
         engine.guard(jid)
         if any(d.exists() or d.is_symlink() for _,d,_ in outputs):raise DownloadError('Destination collision. Existing files were not changed.')
@@ -136,9 +142,18 @@ def install(engine,jid):
             # Exclusive creation prevents overwrites; sidecars first, model last.
             for source,out,h in outputs[1:]+outputs[:1]:
                 engine.guard(jid)
+                is_model=source==src
+                stage='copying_model' if is_model else 'installing_sidecars'
+                report=engine.measured(jid,stage);total=source.stat().st_size;n=0;last=0;hasher=hashlib.sha256()
                 with source.open('rb') as f,out.open('xb') as g:
-                    created.append(out);shutil.copyfileobj(f,g,1024*1024);g.flush();os.fsync(g.fileno())
-                if digest(out)!=h:raise DownloadError('Installed file verification failed.')
+                    created.append(out)
+                    for chunk in iter(lambda:f.read(4*1024*1024),b''):
+                        g.write(chunk);hasher.update(chunk);n+=len(chunk)
+                        if time.monotonic()-last>=.5 or n==total:report(n,total);last=time.monotonic()
+                    if hasher.hexdigest()!=h:raise DownloadError('Staged file changed during installation.')
+                    engine.stage(jid,'flushing_model' if is_model else 'flushing_sidecars');g.flush();os.fsync(g.fileno())
+                if digest(out,engine.measured(jid,'verifying_installation' if is_model else 'verifying_sidecars'))!=h:raise DownloadError('Installed file verification failed.')
+            engine.stage(jid,'registering')
             with connect(cfg.db) as c:
                 cat=c.execute('SELECT id FROM categories WHERE name=?',(snap['category'],)).fetchone()
                 c.execute("INSERT INTO models(source,source_model_id,name,model_type,category_id,source_url,library_status) VALUES ('civitai',?,?,?,?,?,'installed') ON CONFLICT(source,source_model_id) DO UPDATE SET library_status='installed'",(j['source_model_id'],snap['model_name'],model_type(snap['model_type']),cat[0] if cat else None,snap['source_url']))

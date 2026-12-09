@@ -97,3 +97,13 @@ def test_blob_preview_host(tmp_path):
         return httpx.Response(302,headers={'Location':'https://unknown.example/path?token=SECRET'})
     with pytest.raises(DownloadError,match='unknown.example'):
         fetch_image(Source(httpx.MockTransport(bad_redirect)),'https://blobs-b2.civitai.com/test',out)
+
+def test_measured_progress_and_hash(tmp_path):
+    from app.downloads import digest,Engine
+    from app.config import Config
+    import hashlib
+    p=tmp_path/'sample';p.write_bytes(b'x'*5000000);seen=[]
+    assert digest(p,lambda n,total:seen.append((n,total)))==hashlib.sha256(p.read_bytes()).hexdigest()
+    assert seen[-1]==(5000000,5000000)
+    e=Engine(Config(tmp_path/'data'));e.report(1,'encoding_webp');assert e.progress_info(1)=={'stage':'encoding_webp','done':None,'total':None}
+    e.report(1,'copying_model',25,100);assert e.progress_info(1)['done']==25;e.pool.shutdown()
