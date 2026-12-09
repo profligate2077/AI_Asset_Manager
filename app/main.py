@@ -17,6 +17,10 @@ class CollectionLinksInput(BaseModel):
     collection_url: str = Field(max_length=2048)
     text: str = Field(max_length=100000)
 
+class CollectionHTMLInput(BaseModel):
+    collection_url: str = Field(max_length=2048)
+    text: str = Field(max_length=8000000)
+
 class CredentialInput(BaseModel):
     token: str = Field(max_length=4096)
 
@@ -29,7 +33,7 @@ def create_app(data_dir=None, download_source=None):
         migrate(cfg.db); engine.start()
         try: yield
         finally: engine.close()
-    app=FastAPI(title='AI Asset Manager',version='0.6.2',lifespan=lifespan)
+    app=FastAPI(title='AI Asset Manager',version='0.6.3',lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def safe_validation(request, exc):
         return JSONResponse({'detail':'Invalid request fields.'},status_code=422)
@@ -71,7 +75,12 @@ def create_app(data_dir=None, download_source=None):
     @app.post('/api/import/collection')
     def get_collection(body:ImportInput):
         from .collections import collection_info
-        try: return collection_info(body.text)
+        try: return collection_info(body.text,token=get_token())
+        except ValueError as e: raise HTTPException(400,str(e))
+    @app.post('/api/import/collection-html')
+    def get_collection_html(body:CollectionHTMLInput):
+        from .collections import html_members
+        try: return html_members(body.collection_url,body.text)
         except ValueError as e: raise HTTPException(400,str(e))
     @app.post('/api/import/collection-links')
     def get_collection_links(body:CollectionLinksInput):
